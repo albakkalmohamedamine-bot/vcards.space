@@ -3,7 +3,13 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCards, saveCard, updateCard, deleteCard, slugify } from '@/lib/storage';
-import { getSession, signOut, AUTH_DISABLED_FOR_DEVELOPMENT } from '@/lib/auth';
+import { getUserRole, signOut, generateTempPassword, AUTH_DISABLED_FOR_DEVELOPMENT } from '@/lib/auth';
+import {
+  fetchClientAccounts,
+  createClientAccount,
+  buildClientLoginWhatsAppMessage,
+  ClientAccountSummary,
+} from '@/lib/clientAccounts';
 import { supabase } from '@/lib/supabase';
 import { PrimaryActionType, BusinessCard, BusinessLanguage, CardLayout } from '@/lib/types';
 import CardClient from '@/app/card/[slug]/CardClient';
@@ -52,7 +58,10 @@ import {
   Image as ImageIcon,
   Palette,
   Info,
-  BarChart3
+  BarChart3,
+  KeyRound,
+  MessageCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { BUSINESS_NICHES, getNicheBackgroundImage } from '@/lib/businessNiches';
 
@@ -201,6 +210,7 @@ export default function AdminPage() {
   const [pickerStep, setPickerStep] = useState<'top' | 'professional_sub'>('top');
   
   const [form, setForm] = useState({
+    owner_email: '',
     name: '',
     tagline: '',
     themeColor: '#1B2A4A',
@@ -295,6 +305,20 @@ export default function AdminPage() {
   
   const [isInitialized, setIsInitialized] = useState(false);
   const [isDraftRestored, setIsDraftRestored] = useState(false);
+
+  // Client Account assignment & inline creation state
+  const [clientAccounts, setClientAccounts] = useState<ClientAccountSummary[]>([]);
+  const [clientAccountsError, setClientAccountsError] = useState<string | null>(null);
+  const [clientOwnerTab, setClientOwnerTab] = useState<'existing' | 'new'>('existing');
+  const [newClientEmail, setNewClientEmail] = useState('');
+  const [newClientPassword, setNewClientPassword] = useState('');
+  const [isCreatingClient, setIsCreatingClient] = useState(false);
+  const [clientCreateError, setClientCreateError] = useState<string | null>(null);
+  const [createdClientCreds, setCreatedClientCreds] = useState<{
+    email: string;
+    tempPassword: string;
+  } | null>(null);
+  const [copiedClientCreds, setCopiedClientCreds] = useState(false);
 
   const [extractedColors, setExtractedColors] = useState<ExtractedColors | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
@@ -435,20 +459,29 @@ export default function AdminPage() {
 
     async function initializeAdminPage() {
       try {
-        const session = await getSession();
-        if (!session) {
+        const { user, role } = await getUserRole();
+        if (!user) {
           const returnUrl = typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/admin';
           router.replace(`/login?redirect=${encodeURIComponent(returnUrl)}`);
+          return;
+        }
+        if (role !== 'admin') {
+          router.replace('/');
           return;
         }
 
         if (!isMounted) return;
         setIsAuthenticated(true);
 
-        const cards = await getCards();
+        const [cards, accountsRes] = await Promise.all([
+          getCards(),
+          fetchClientAccounts(),
+        ]);
         if (!isMounted) return;
         setAllCards(cards);
         setExistingSlugs(cards.map((c) => c.slug));
+        setClientAccounts(accountsRes.clients);
+        setClientAccountsError(accountsRes.error || null);
 
         if (typeof window !== 'undefined') {
           const params = new URLSearchParams(window.location.search);
@@ -492,6 +525,7 @@ export default function AdminPage() {
               setLandlineCode(parsedLandline.dialCode);
               setWhatsappCode(parsedWhatsapp.dialCode);
               setForm({
+                owner_email: cardToEdit.owner_email || '',
                 name: cardToEdit.name,
                 tagline: cardToEdit.tagline || '',
                 themeColor: cardToEdit.themeColor,
@@ -606,6 +640,7 @@ export default function AdminPage() {
 
     const timeoutId = setTimeout(() => {
       const isDefaultForm =
+        (form.owner_email || '') === '' &&
         form.name === '' &&
         form.tagline === '' &&
         form.themeColor === '#1B2A4A' &&
@@ -696,6 +731,7 @@ export default function AdminPage() {
             setLandlineCode(parsedLandline.dialCode);
             setWhatsappCode(parsedWhatsapp.dialCode);
             setForm({
+              owner_email: cardToEdit.owner_email || '',
               name: cardToEdit.name,
               tagline: cardToEdit.tagline || '',
               themeColor: cardToEdit.themeColor,
@@ -781,6 +817,7 @@ export default function AdminPage() {
         });
       } else {
         setForm({
+          owner_email: '',
           name: '',
           tagline: '',
           themeColor: '#1B2A4A',
@@ -898,6 +935,8 @@ export default function AdminPage() {
       setFieldErrors(prev => ({ ...prev, tagline: 'Tagline must be 200 characters or less.' }));
     } else if (name === 'email' && value.trim() && !isValidEmail(value.trim())) {
       setFieldErrors(prev => ({ ...prev, email: 'Please enter a valid email address (e.g. name@domain.com).' }));
+    } else if (name === 'owner_email' && value.trim() && !isValidEmail(value.trim())) {
+      setFieldErrors(prev => ({ ...prev, owner_email: 'Please enter a valid Client Email address (e.g. client@domain.com).' }));
     }
   };
 
@@ -1528,6 +1567,15 @@ export default function AdminPage() {
       }
     }
 
+    const trimmedOwnerEmail = (form.owner_email || '').trim().toLowerCase();
+    if (trimmedOwnerEmail) {
+      if (!isValidEmail(trimmedOwnerEmail)) {
+        newFieldErrors.owner_email = 'Please enter a valid Client Email address (e.g. client@domain.com).';
+      } else if (trimmedOwnerEmail.length > 150) {
+        newFieldErrors.owner_email = 'Client Email address must be 150 characters or less.';
+      }
+    }
+
     const cleanWebsite = sanitizeUrl(form.website);
     if (form.website.trim() && !cleanWebsite) {
       newFieldErrors.website = 'Invalid or unsafe website URL.';
@@ -1651,6 +1699,7 @@ export default function AdminPage() {
     const finalSlug = slugify(slug);
     const newCard: BusinessCard = {
       slug: finalSlug,
+      owner_email: trimmedOwnerEmail || undefined,
       name: trimmedName,
       tagline: form.tagline.trim(),
       themeColor: form.themeColor,
@@ -1767,6 +1816,7 @@ export default function AdminPage() {
       }
       getCards().then(updated => setAllCards(updated)).catch(() => {});
       setForm({
+        owner_email: '',
         name: '',
         tagline: '',
         themeColor: '#1B2A4A',
@@ -1843,6 +1893,11 @@ export default function AdminPage() {
       });
       setSlug('');
       setExtractedColors(null);
+      setClientOwnerTab('existing');
+      setNewClientEmail('');
+      setNewClientPassword('');
+      setClientCreateError(null);
+      setCreatedClientCreds(null);
       try {
         localStorage.removeItem('vcard_admin_draft');
       } catch {
@@ -2173,6 +2228,296 @@ export default function AdminPage() {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Client Account Access Assignment */}
+              <div className="p-4 sm:p-5 bg-white border border-slate-200 rounded-2xl space-y-3.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label htmlFor="owner_email-input" className="flex items-center gap-2 text-xs font-mono font-bold uppercase text-slate-800 tracking-wider">
+                    <Mail className="w-4 h-4 text-indigo-600" />
+                    <span>Client Account (Card Owner)</span>
+                  </label>
+                  <span className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                    (form.owner_email || '').trim()
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border-slate-200'
+                  }`}>
+                    {(form.owner_email || '').trim() ? 'Assigned' : 'Unassigned'}
+                  </span>
+                </div>
+
+                {/* Mode Selector: Existing Client vs Create New Client */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientOwnerTab('existing');
+                      setClientCreateError(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      clientOwnerTab === 'existing'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Existing Client / Email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientOwnerTab('new');
+                      setClientCreateError(null);
+                      if (!newClientPassword) {
+                        setNewClientPassword(generateTempPassword(10));
+                      }
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      clientOwnerTab === 'new'
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Create New Client</span>
+                  </button>
+                </div>
+
+                {clientOwnerTab === 'existing' ? (
+                  <div className="space-y-2.5">
+                    {(() => {
+                      const authEmailSet = new Set(clientAccounts.map((c) => c.email.trim().toLowerCase()));
+                      const cardEmailSet = new Set(
+                        allCards
+                          .map((c) => (c.owner_email || '').trim().toLowerCase())
+                          .filter(Boolean)
+                      );
+                      const combinedEmails = Array.from(new Set([...authEmailSet, ...cardEmailSet])).sort();
+
+                      if (combinedEmails.length === 0) return null;
+
+                      return (
+                        <div>
+                          <select
+                            aria-label="Select existing client"
+                            value={(form.owner_email || '').trim().toLowerCase()}
+                            onChange={(e) => {
+                              const picked = e.target.value;
+                              setForm((prev) => ({ ...prev, owner_email: picked }));
+                              setFieldErrors((prev) => {
+                                if (!prev.owner_email) return prev;
+                                const copy = { ...prev };
+                                delete copy.owner_email;
+                                return copy;
+                              });
+                            }}
+                            className="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-200 hover:border-slate-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-600 transition-all text-sm font-sans text-slate-800 cursor-pointer"
+                          >
+                            <option value="">-- Choose existing client or leave unassigned --</option>
+                            {combinedEmails.map((em) => (
+                              <option key={em} value={em}>
+                                {em} {authEmailSet.has(em) ? '(Active account)' : '(Linked card email)'}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })()}
+
+                    <input
+                      id="owner_email-input"
+                      type="email"
+                      name="owner_email"
+                      value={form.owner_email || ''}
+                      onChange={handleChange}
+                      placeholder="e.g. client.shop@domain.com (optional)"
+                      className={`w-full h-11 px-4 bg-slate-50 rounded-xl border ${
+                        fieldErrors.owner_email ? 'border-red-400 ring-2 ring-red-400/20' : 'border-slate-200 hover:border-slate-300'
+                      } focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-600 transition-all text-sm font-sans touch-manipulation`}
+                    />
+                    <InlineFieldError message={fieldErrors.owner_email} />
+                  </div>
+                ) : (
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-3">
+                    {clientAccountsError && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>{clientAccountsError}</span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Client Email
+                      </label>
+                      <input
+                        type="email"
+                        value={newClientEmail}
+                        onChange={(e) => {
+                          setNewClientEmail(e.target.value);
+                          if (clientCreateError) setClientCreateError(null);
+                        }}
+                        disabled={isCreatingClient}
+                        placeholder="client.shop@gmail.com"
+                        className="w-full h-10 px-3.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600">
+                          Temporary Password
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setNewClientPassword(generateTempPassword(10))}
+                          disabled={isCreatingClient}
+                          className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                        >
+                          Generate new
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={newClientPassword}
+                        onChange={(e) => {
+                          setNewClientPassword(e.target.value);
+                          if (clientCreateError) setClientCreateError(null);
+                        }}
+                        disabled={isCreatingClient}
+                        placeholder="Minimum 8 characters"
+                        className="w-full h-10 px-3.5 bg-white border border-slate-200 rounded-xl text-sm font-mono text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    {clientCreateError && (
+                      <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{clientCreateError}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isCreatingClient}
+                      onClick={async () => {
+                        const cleanEmail = newClientEmail.trim().toLowerCase();
+                        if (!cleanEmail || !isValidEmail(cleanEmail)) {
+                          setClientCreateError('Please enter a valid client email address.');
+                          return;
+                        }
+                        if (newClientPassword.length < 8 || newClientPassword.length > 128) {
+                          setClientCreateError('Temporary password must be between 8 and 128 characters.');
+                          return;
+                        }
+
+                        setIsCreatingClient(true);
+                        setClientCreateError(null);
+
+                        const res = await createClientAccount(cleanEmail, newClientPassword);
+                        setIsCreatingClient(false);
+
+                        if (!res.success) {
+                          setClientCreateError(res.error || 'Could not create client account.');
+                          return;
+                        }
+
+                        setForm((prev) => ({ ...prev, owner_email: cleanEmail }));
+                        setFieldErrors((prev) => {
+                          if (!prev.owner_email) return prev;
+                          const copy = { ...prev };
+                          delete copy.owner_email;
+                          return copy;
+                        });
+                        if (res.client) {
+                          setClientAccounts((prev) => {
+                            const filtered = prev.filter((c) => c.email !== cleanEmail);
+                            return [...filtered, res.client!].sort((a, b) => a.email.localeCompare(b.email));
+                          });
+                        }
+                        setCreatedClientCreds({
+                          email: cleanEmail,
+                          tempPassword: newClientPassword,
+                        });
+                        setClientOwnerTab('existing');
+                        setNewClientEmail('');
+                        setNewClientPassword(generateTempPassword(10));
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {isCreatingClient ? (
+                        <>
+                          <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                          <span>Creating Client Account...</span>
+                        </>
+                      ) : (
+                        <>
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Create Account &amp; Assign to Card</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {createdClientCreds && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        Client account created &amp; linked!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCreatedClientCreds(null)}
+                        className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                        title="Dismiss"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="bg-white rounded-lg p-2.5 border border-emerald-200/70 font-mono text-[11px] space-y-1 text-slate-700">
+                      <div>
+                        <span className="text-slate-400">Email: </span>
+                        <span className="font-bold text-slate-900 break-all">{createdClientCreds.email}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">Temp Password: </span>
+                        <span className="font-bold text-slate-900">{createdClientCreds.tempPassword}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = buildClientLoginWhatsAppMessage(
+                          createdClientCreds.email,
+                          createdClientCreds.tempPassword
+                        );
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                          navigator.clipboard.writeText(msg);
+                        }
+                        setCopiedClientCreds(true);
+                        setTimeout(() => setCopiedClientCreds(false), 2500);
+                      }}
+                      className="w-full py-2 px-3 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedClientCreds ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copied WhatsApp Message!</span>
+                        </>
+                      ) : (
+                        <>
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Copy WhatsApp Login Message</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 font-sans leading-relaxed">
+                  Clients sign in with their email &amp; temporary password and are prompted to set a private password before viewing their cards. One email can manage multiple cards.
+                </p>
               </div>
 
               {/* Row 1: Name and Slug */}
@@ -4946,6 +5291,15 @@ export default function AdminPage() {
                     <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold">Custom URL Slug</span>
                     <span className="text-xs font-mono font-bold text-indigo-600 truncate max-w-[200px]">
                       /card/{cardToConfirm.slug}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between items-center border-b border-slate-200/50 pb-2">
+                    <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold">Client Email</span>
+                    <span className={`text-xs font-mono truncate max-w-[200px] ${
+                      cardToConfirm.owner_email ? 'text-emerald-700 font-semibold' : 'text-slate-400 italic'
+                    }`}>
+                      {cardToConfirm.owner_email || 'Unassigned'}
                     </span>
                   </div>
 

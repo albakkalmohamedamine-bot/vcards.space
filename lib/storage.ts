@@ -1,5 +1,6 @@
 import { BusinessCard } from './types';
 import { supabase } from './supabase';
+import { AUTH_DISABLED_FOR_DEVELOPMENT } from './auth';
 
 // Convert DB row to BusinessCard object
 function mapRowToCard(row: any): BusinessCard {
@@ -38,6 +39,7 @@ function mapRowToCard(row: any): BusinessCard {
 
   return {
     slug: row.slug,
+    owner_email: (row.owner_email || parsedMultiLinks._owner_email || '').toString().trim().toLowerCase(),
     name: row.name || '',
     tagline: row.tagline || '',
     themeColor: row.theme_color || '#25394d',
@@ -182,8 +184,14 @@ function mapCardToRow(card: BusinessCard) {
     bg_image_url: card.bg_image_url || '',
   };
 
+  const normalizedOwnerEmail = (card.owner_email || '').trim().toLowerCase();
+  if (normalizedOwnerEmail) {
+    multiLinksPayload._owner_email = normalizedOwnerEmail;
+  }
+
   return {
     slug: card.slug,
+    owner_email: normalizedOwnerEmail || null,
     name: card.name || '',
     tagline: card.tagline || '',
     theme_color: card.themeColor || '#25394d',
@@ -394,6 +402,29 @@ export async function getCardBySlug(slug: string): Promise<BusinessCard | undefi
   return undefined;
 }
 
+export async function getCardsByOwnerEmail(email: string): Promise<BusinessCard[]> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return [];
+
+  try {
+    const { data: rows, error } = await supabase
+      .from('business_cards')
+      .select('*')
+      .ilike('owner_email', cleanEmail)
+      .order('created_at', { ascending: false });
+
+    if (!error && Array.isArray(rows)) {
+      return rows.map(mapRowToCard);
+    }
+    if (error) {
+      console.error('Error fetching client cards from Supabase:', error);
+    }
+  } catch (err) {
+    console.error('Error fetching client cards from Supabase:', err);
+  }
+  return [];
+}
+
 export async function generateUniqueSlug(baseSlug: string, originalSlug?: string): Promise<string> {
   const cleanBase = slugify(baseSlug) || 'card';
   if (originalSlug && cleanBase === originalSlug) {
@@ -497,6 +528,11 @@ async function performDatabaseOperation(row: any, originalSlug?: string) {
       delete fallbackRow.bg_image_url;
     }
 
+    // Delete owner_email if the Part 1 SQL column migration hasn't been executed yet
+    if (errMsg.includes('owner_email')) {
+      delete fallbackRow.owner_email;
+    }
+
     let retryQuery = supabase.from('business_cards');
     const { error: retryError } = originalSlug 
       ? await retryQuery.update(fallbackRow).eq('slug', originalSlug)
@@ -528,6 +564,9 @@ async function performDatabaseOperation(row: any, originalSlug?: string) {
         delete minimalRow.bg_image_mode;
         delete minimalRow.bg_image_url;
       }
+      if (retryMsg.includes('owner_email')) {
+        delete minimalRow.owner_email;
+      }
 
       const { error: minError } = originalSlug
         ? await supabase.from('business_cards').update(minimalRow).eq('slug', originalSlug)
@@ -550,9 +589,11 @@ async function performDatabaseOperation(row: any, originalSlug?: string) {
 
 export async function saveCard(newCard: BusinessCard): Promise<{ success: boolean; error?: string; finalSlug?: string }> {
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !session.user) {
-      return { success: false, error: 'Unauthorized: You must be logged in as an administrator to create cards.' };
+    if (!AUTH_DISABLED_FOR_DEVELOPMENT) {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        return { success: false, error: 'Unauthorized: You must be logged in as an administrator to create cards.' };
+      }
     }
 
     if (!newCard.slug || !/^[a-z0-9_-]{1,100}$/i.test(newCard.slug.trim())) {
@@ -578,9 +619,11 @@ export async function saveCard(newCard: BusinessCard): Promise<{ success: boolea
 
 export async function updateCard(originalSlug: string, updatedCard: BusinessCard): Promise<{ success: boolean; error?: string; finalSlug?: string }> {
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !session.user) {
-      return { success: false, error: 'Unauthorized: You must be logged in as an administrator to update cards.' };
+    if (!AUTH_DISABLED_FOR_DEVELOPMENT) {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        return { success: false, error: 'Unauthorized: You must be logged in to update cards.' };
+      }
     }
 
     if (!originalSlug || !/^[a-z0-9_-]{1,100}$/i.test(originalSlug.trim())) {
@@ -606,9 +649,11 @@ export async function updateCard(originalSlug: string, updatedCard: BusinessCard
 
 export async function deleteCard(slug: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session || !session.user) {
-      return { success: false, error: 'Unauthorized: You must be logged in as an administrator to delete cards.' };
+    if (!AUTH_DISABLED_FOR_DEVELOPMENT) {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        return { success: false, error: 'Unauthorized: You must be logged in as an administrator to delete cards.' };
+      }
     }
 
     if (!slug || !/^[a-z0-9_-]{1,100}$/i.test(slug.trim())) {
@@ -629,6 +674,107 @@ export async function deleteCard(slug: string): Promise<{ success: boolean; erro
   } catch (err: any) {
     console.error('Error deleting card:', err);
     return { success: false, error: err?.message || 'Failed to delete card.' };
+  }
+}
+
+const OWNER_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export async function assignCardOwnerEmail(
+  slug: string,
+  newOwnerEmail: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    if (!AUTH_DISABLED_FOR_DEVELOPMENT) {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        return { success: false, error: 'Unauthorized: You must be logged in as an administrator.' };
+      }
+    }
+
+    if (!slug || !/^[a-z0-9_-]{1,100}$/i.test(slug.trim())) {
+      return { success: false, error: 'Invalid card slug identifier.' };
+    }
+
+    const cleanEmail = newOwnerEmail.trim().toLowerCase();
+    if (cleanEmail && (!OWNER_EMAIL_REGEX.test(cleanEmail) || cleanEmail.length > 150)) {
+      return { success: false, error: 'Please enter a valid client email address.' };
+    }
+
+    const existing = await getCardBySlug(slug);
+    if (!existing) {
+      return { success: false, error: 'Card not found.' };
+    }
+
+    const updatedCard: BusinessCard = {
+      ...existing,
+      owner_email: cleanEmail,
+    };
+
+    const row = mapCardToRow(updatedCard);
+    const dbError = await performDatabaseOperation(row, slug);
+    if (dbError) {
+      return { success: false, error: dbError.message || 'Failed to update client email.' };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('Error assigning card owner email:', err);
+    return { success: false, error: err?.message || 'Failed to assign client email.' };
+  }
+}
+
+export async function transferOwnerEmail(
+  oldOwnerEmail: string,
+  newOwnerEmail: string
+): Promise<{ success: boolean; updatedCount: number; error?: string }> {
+  try {
+    if (!AUTH_DISABLED_FOR_DEVELOPMENT) {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        return { success: false, updatedCount: 0, error: 'Unauthorized: You must be logged in as an administrator.' };
+      }
+    }
+
+    const cleanOld = oldOwnerEmail.trim().toLowerCase();
+    const cleanNew = newOwnerEmail.trim().toLowerCase();
+
+    if (!cleanOld) {
+      return { success: false, updatedCount: 0, error: 'Original client email is missing.' };
+    }
+    if (cleanNew && (!OWNER_EMAIL_REGEX.test(cleanNew) || cleanNew.length > 150)) {
+      return { success: false, updatedCount: 0, error: 'Please enter a valid new client email address.' };
+    }
+    if (cleanOld === cleanNew) {
+      return { success: false, updatedCount: 0, error: 'The new email must be different from the current email.' };
+    }
+
+    const allCards = await getCards();
+    const matchingCards = allCards.filter(
+      (c) => (c.owner_email || '').trim().toLowerCase() === cleanOld
+    );
+
+    if (matchingCards.length === 0) {
+      return { success: true, updatedCount: 0 };
+    }
+
+    let updatedCount = 0;
+    for (const card of matchingCards) {
+      const row = mapCardToRow({ ...card, owner_email: cleanNew });
+      const dbError = await performDatabaseOperation(row, card.slug);
+      if (dbError) {
+        return {
+          success: false,
+          updatedCount,
+          error: dbError.message || `Failed while updating card "${card.name}".`,
+        };
+      }
+      updatedCount++;
+    }
+
+    return { success: true, updatedCount };
+  } catch (err: any) {
+    console.error('Error transferring client email:', err);
+    return { success: false, updatedCount: 0, error: err?.message || 'Failed to transfer client email.' };
   }
 }
 

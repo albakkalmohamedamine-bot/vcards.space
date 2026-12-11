@@ -18,6 +18,7 @@ export type MultiLinksMap = {
 
 export interface BusinessCard {
   slug: string;
+  owner_email?: string;  // Assigned client Google account email (1 card -> 1 owner; 1 owner -> many cards)
   name: string;          // Business Name
   tagline: string;       // Business Tagline / Slogan
   themeColor: string;    // Custom Hex color code

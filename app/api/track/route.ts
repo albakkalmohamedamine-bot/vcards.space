@@ -3,6 +3,8 @@ import { supabase } from '@/lib/supabase';
 import { checkRateLimit } from '@/lib/rateLimit';
 import crypto from 'crypto';
 
+export const dynamic = 'force-dynamic';
+
 export async function POST(req: NextRequest) {
   try {
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 

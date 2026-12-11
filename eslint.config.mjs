@@ -6,10 +6,13 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export default defineConfig([{
-    extends: [...next],
-    rules: {
-        "react-hooks/set-state-in-effect": "off",
-        "react/no-unescaped-entities": "off"
+export default defineConfig([
+    { ignores: [".next-dev/**", ".next/**", "out/**", "build/**"] },
+    {
+        extends: [...next],
+        rules: {
+            "react-hooks/set-state-in-effect": "off",
+            "react/no-unescaped-entities": "off"
+        }
     }
-}]);
+]);

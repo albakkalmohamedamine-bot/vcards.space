@@ -1378,13 +1378,15 @@ export default function CardClient({
 
   return (
     <MainWrapper className={mainBgClass}>
-      {/* Fixed Fullscreen Background for Business Layout on Mobile Viewport */}
+      {/* Fixed Fullscreen Background for Business Layout on Mobile Viewport (100lvh prevents zoom when mobile URL bar hides on scroll) */}
       {!isPreview && layout === 'business' && hasActiveImageBg && resolvedBgImage && (
-        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden sm:hidden">
-          <div 
-            className="w-full h-full bg-cover bg-center"
-            style={{ 
-              backgroundImage: `url("${resolvedBgImage}")`,
+        <div className="fixed top-0 left-0 right-0 h-screen h-lvh pointer-events-none z-0 overflow-hidden sm:hidden">
+          <img
+            src={resolvedBgImage}
+            alt=""
+            aria-hidden="true"
+            className="w-full h-full object-cover object-center pointer-events-none select-none"
+            style={{
               filter: 'brightness(0.75)',
               WebkitFilter: 'brightness(0.75)',
             }}
@@ -1400,7 +1402,7 @@ export default function CardClient({
           transition: { duration: 0.55, ease: [0.16, 1, 0.3, 1] }
         } : {})}
         dir={currentLang === 'ar' ? 'rtl' : 'ltr'}
-        className={isPreview ? `w-full ${layout === 'business' ? '' : 'bg-white'} rounded-[28px] overflow-hidden relative border border-slate-100 shadow-xs pb-6 text-left` : `w-full max-w-[440px] sm:max-w-[460px] ${layout === 'business' ? '' : 'bg-white'} sm:rounded-[36px] min-h-screen sm:min-h-0 sm:shadow-2xl overflow-hidden relative border-x sm:border border-slate-200/60 pb-6`}
+        className={isPreview ? `w-full ${layout === 'business' ? '' : 'bg-white'} rounded-[28px] overflow-clip relative border border-slate-100 shadow-xs pb-6 text-left` : `w-full max-w-[440px] sm:max-w-[460px] ${layout === 'business' ? '' : 'bg-white'} sm:rounded-[36px] min-h-screen sm:min-h-0 sm:shadow-2xl overflow-clip relative border-x sm:border border-slate-200/60 pb-6`}
         style={layout === 'business' ? {
           background: hasActiveImageBg
             ? 'transparent'
@@ -1598,18 +1600,21 @@ export default function CardClient({
 
         {/* Background Layer for Business Layout (Desktop Card & Preview) */}
         {layout === 'business' && hasActiveImageBg && resolvedBgImage && (
-          <div className={`absolute inset-0 overflow-hidden pointer-events-none z-0 ${!isPreview ? 'hidden sm:block' : ''}`}>
-            <div 
-              className="absolute inset-0 bg-cover bg-center transition-all"
-              style={{ 
-                backgroundImage: `url("${resolvedBgImage}")`,
-                ...(isPreview ? {} : { backgroundAttachment: 'fixed' }),
-                filter: 'brightness(0.75)',
-                WebkitFilter: 'brightness(0.75)',
-              }}
-            />
-            {/* Subtle scrim overlay so text, logo, and frosted buttons have perfect contrast */}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/40 to-black/85" />
+          <div className={`absolute inset-0 overflow-clip pointer-events-none z-0 ${!isPreview ? 'hidden sm:block' : ''}`}>
+            <div className={`sticky top-0 w-full overflow-hidden ${isPreview ? 'h-[620px]' : 'h-screen h-lvh'}`}>
+              <img
+                src={resolvedBgImage}
+                alt=""
+                aria-hidden="true"
+                className="w-full h-full object-cover object-center pointer-events-none select-none"
+                style={{
+                  filter: 'brightness(0.75)',
+                  WebkitFilter: 'brightness(0.75)',
+                }}
+              />
+              {/* Subtle scrim overlay so text, logo, and frosted buttons have perfect contrast */}
+              <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/40 to-black/85" />
+            </div>
           </div>
         )}
 

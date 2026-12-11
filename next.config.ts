@@ -1,7 +1,10 @@
 import type {NextConfig} from 'next';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
-const nextConfig: NextConfig = {
-  reactStrictMode: true,
+export default function nextConfig(phase: string): NextConfig {
+  return {
+    distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next',
+    reactStrictMode: true,
   eslint: {
     ignoreDuringBuilds: true,
   },
@@ -60,6 +63,5 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
-};
-
-export default nextConfig;
+  };
+}

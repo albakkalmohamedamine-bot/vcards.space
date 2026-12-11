@@ -40,15 +40,34 @@ FOR SELECT
 TO authenticated
 USING (is_admin() OR auth.uid() = id);
 
--- SEED EXISTING ADMIN USER(S):
--- Automatically enrolls your existing Supabase auth users as admins if table was just created
+-- SEED INITIAL ADMIN ONLY IF admin_users IS EMPTY:
+-- Prevents accidentally promoting Google client accounts if this script is re-run later.
 INSERT INTO admin_users (id, email)
 SELECT id, email FROM auth.users
+WHERE NOT EXISTS (SELECT 1 FROM admin_users)
 ON CONFLICT (id) DO NOTHING;
+
+-- Security Definer function to check if caller's verified email owns the card
+CREATE OR REPLACE FUNCTION is_card_owner(card_owner_email text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM auth.users u
+    WHERE u.id = auth.uid()
+      AND u.email_confirmed_at IS NOT NULL
+      AND coalesce(trim(card_owner_email), '') <> ''
+      AND lower(trim(u.email)) = lower(trim(card_owner_email))
+  );
+$$;
 
 
 -- ----------------------------------------------------
--- 2. POLICIES FOR business_cards TABLE
+-- 2. POLICIES & COLUMN LOCKS FOR business_cards TABLE
 -- ----------------------------------------------------
 
 ALTER TABLE IF EXISTS business_cards ENABLE ROW LEVEL SECURITY;
@@ -59,6 +78,7 @@ DROP POLICY IF EXISTS "Authenticated Update Access on business_cards" ON busines
 DROP POLICY IF EXISTS "Authenticated Delete Access on business_cards" ON business_cards;
 DROP POLICY IF EXISTS "Admin Insert Access on business_cards" ON business_cards;
 DROP POLICY IF EXISTS "Admin Update Access on business_cards" ON business_cards;
+DROP POLICY IF EXISTS "Admin or Owner Update Access on business_cards" ON business_cards;
 DROP POLICY IF EXISTS "Admin Delete Access on business_cards" ON business_cards;
 
 -- Public can view cards (required for NFC scans and links)
@@ -67,27 +87,56 @@ ON business_cards
 FOR SELECT
 USING (true);
 
--- Only verified admins can insert
+-- Only verified admins can create new cards
 CREATE POLICY "Admin Insert Access on business_cards"
 ON business_cards
 FOR INSERT
 TO authenticated
 WITH CHECK (is_admin());
 
--- Only verified admins can update
-CREATE POLICY "Admin Update Access on business_cards"
+-- Verified admins OR the assigned Gmail owner can update card content
+CREATE POLICY "Admin or Owner Update Access on business_cards"
 ON business_cards
 FOR UPDATE
 TO authenticated
-USING (is_admin())
-WITH CHECK (is_admin());
+USING (is_admin() OR is_card_owner(owner_email))
+WITH CHECK (is_admin() OR is_card_owner(owner_email));
 
--- Only verified admins can delete
+-- Only verified admins can delete cards
 CREATE POLICY "Admin Delete Access on business_cards"
 ON business_cards
 FOR DELETE
 TO authenticated
 USING (is_admin());
+
+-- Database-level guard: clients can NEVER modify slug, layout, or owner_email
+CREATE OR REPLACE FUNCTION protect_admin_only_card_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL AND NOT is_admin() THEN
+    IF NEW.slug IS DISTINCT FROM OLD.slug THEN
+      RAISE EXCEPTION 'Only administrators can change card URL slug.';
+    END IF;
+    IF NEW.layout IS DISTINCT FROM OLD.layout THEN
+      RAISE EXCEPTION 'Only administrators can change card design layout.';
+    END IF;
+    IF lower(coalesce(NEW.owner_email, '')) IS DISTINCT FROM lower(coalesce(OLD.owner_email, '')) THEN
+      RAISE EXCEPTION 'Only administrators can change card ownership.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_admin_only_card_fields ON business_cards;
+CREATE TRIGGER trg_protect_admin_only_card_fields
+BEFORE UPDATE ON business_cards
+FOR EACH ROW
+EXECUTE FUNCTION protect_admin_only_card_fields();
 
 
 -- ----------------------------------------------------
@@ -114,6 +163,8 @@ DROP POLICY IF EXISTS "Authenticated Update Logos" ON storage.objects;
 DROP POLICY IF EXISTS "Authenticated Delete Logos" ON storage.objects;
 DROP POLICY IF EXISTS "Admin Upload Logos" ON storage.objects;
 DROP POLICY IF EXISTS "Admin Update Logos" ON storage.objects;
+DROP POLICY IF EXISTS "Admin or Owner Upload Logos" ON storage.objects;
+DROP POLICY IF EXISTS "Admin or Owner Update Logos" ON storage.objects;
 DROP POLICY IF EXISTS "Admin Delete Logos" ON storage.objects;
 
 -- Public can read assets from logos bucket
@@ -122,19 +173,41 @@ ON storage.objects
 FOR SELECT
 USING (bucket_id = 'logos');
 
--- Only verified admins can upload to logos bucket
-CREATE POLICY "Admin Upload Logos"
+-- Verified admins OR the assigned owner (only under their own card's slug prefix) can upload
+CREATE POLICY "Admin or Owner Upload Logos"
 ON storage.objects
 FOR INSERT
 TO authenticated
-WITH CHECK (bucket_id = 'logos' AND is_admin());
+WITH CHECK (
+  bucket_id = 'logos'
+  AND (
+    is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.business_cards bc
+      WHERE public.is_card_owner(bc.owner_email)
+        AND starts_with(name, bc.slug || '-')
+    )
+  )
+);
 
--- Only verified admins can update assets
-CREATE POLICY "Admin Update Logos"
+-- Verified admins OR the assigned owner (only under their own card's slug prefix) can update
+CREATE POLICY "Admin or Owner Update Logos"
 ON storage.objects
 FOR UPDATE
 TO authenticated
-USING (bucket_id = 'logos' AND is_admin());
+USING (
+  bucket_id = 'logos'
+  AND (
+    is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.business_cards bc
+      WHERE public.is_card_owner(bc.owner_email)
+        AND starts_with(name, bc.slug || '-')
+    )
+  )
+);
 
 -- Only verified admins can delete assets
 CREATE POLICY "Admin Delete Logos"
@@ -206,5 +279,7 @@ ALTER TABLE IF EXISTS business_cards ADD COLUMN IF NOT EXISTS first_priority_fie
 ALTER TABLE IF EXISTS business_cards ADD COLUMN IF NOT EXISTS quick_action_1 text;
 ALTER TABLE IF EXISTS business_cards ADD COLUMN IF NOT EXISTS quick_action_2 text;
 ALTER TABLE IF EXISTS business_cards ADD COLUMN IF NOT EXISTS quick_action_3 text;
+ALTER TABLE IF EXISTS business_cards ADD COLUMN IF NOT EXISTS owner_email text;
 
 CREATE INDEX IF NOT EXISTS idx_business_cards_slug ON business_cards(slug);
+CREATE INDEX IF NOT EXISTS idx_business_cards_owner_email ON business_cards(owner_email);

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCards } from '@/lib/storage';
-import { getSession, signOut, AUTH_DISABLED_FOR_DEVELOPMENT } from '@/lib/auth';
+import { getUserRole, signOut, AUTH_DISABLED_FOR_DEVELOPMENT } from '@/lib/auth';
 import { BusinessCard } from '@/lib/types';
 import { AdminAnalyticsDashboard } from '@/components/AdminAnalyticsDashboard';
 import { ArrowLeft, BookOpen, LogOut, BarChart3, Plus } from 'lucide-react';
@@ -19,9 +19,13 @@ export default function AdminAnalyticsPage() {
 
     async function checkAuthAndLoad() {
       try {
-        const session = await getSession();
-        if (!session) {
+        const { user, role } = await getUserRole();
+        if (!user) {
           router.replace('/login?redirect=/admin/analytics');
+          return;
+        }
+        if (role !== 'admin') {
+          router.replace('/');
           return;
         }
 

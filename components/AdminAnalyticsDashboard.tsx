@@ -103,9 +103,9 @@ DROP POLICY IF EXISTS "Authenticated Read Access on card_events" ON card_events;
 CREATE POLICY "Public Insert Access on card_events"
 ON card_events FOR INSERT WITH CHECK (true);
 
-CREATE POLICY "Authenticated Read Access on card_events"
+CREATE POLICY "Admin Read Access on card_events"
 ON card_events FOR SELECT TO authenticated
-USING (auth.role() = 'authenticated');`;
+USING (is_admin());`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(sqlScript);
@@ -601,9 +601,9 @@ ALTER TABLE IF EXISTS card_events ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Public Insert Access on card_events"
 ON card_events FOR INSERT WITH CHECK (true);
 
-CREATE POLICY "Authenticated Read Access on card_events"
+CREATE POLICY "Admin Read Access on card_events"
 ON card_events FOR SELECT TO authenticated
-USING (auth.role() = 'authenticated');`}
+USING (is_admin());`}
               </pre>
 
               <div className="flex items-center justify-end gap-3 pt-2">
